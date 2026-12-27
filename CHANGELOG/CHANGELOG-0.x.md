@@ -11,6 +11,16 @@ Date format: `YYYY-MM-DD`
 ## [Unreleased]
 
 ### Added
+### Changed
+### Deprecated
+### Removed
+### Fixed
+### Security
+
+---
+## [0.1.0] - 2026-12-27
+
+### Added
 - **feature:** LanceDB storage backend for MemPalace, registered as `lance` through the `mempalace.backends` entry point.
 - **feature:** Exact cosine vector search, BM25 lexical search, metadata facets, and newest-first reads by `filed_at`.
 - **feature:** `compact` maintenance, which merges small fragments and prunes old table versions.
@@ -26,8 +36,10 @@ Date format: `YYYY-MM-DD`
 ### Security
 - **risk:** Releases are signed keylessly with Sigstore, carry build provenance and SBOM attestations, and publish to PyPI through trusted publishing.
 - **risk:** Every GitHub Action is pinned by commit SHA.
+- **risk:** `make vuln` accepts chromadb advisories PYSEC-2026-311 and PYSEC-2026-3813 through PYSEC-2026-3815, and orjson advisories PYSEC-2026-4403 through PYSEC-2026-4406. None has a fixed release, both packages are required only through mempalace, and every advisory is in chromadb's server or its HTTP client, which a palace never runs.
 
-[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/443733889febc3da99ed16221a7cd2e57875546d...HEAD
+[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/sixafter/mempalace-lancedb/compare/443733889febc3da99ed16221a7cd2e57875546d...v0.1.0
 
 [MUST]: https://datatracker.ietf.org/doc/html/rfc2119
 [MUST NOT]: https://datatracker.ietf.org/doc/html/rfc2119

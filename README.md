@@ -9,11 +9,15 @@ Vector search is exact cosine distance with no approximate index. Keyword search
 
 ## Install
 
-MemPalace runs in its own uv tool environment, so install the backend there. From a checkout:
+Install the backend into the same environment as MemPalace:
 
 ```sh
-make plugin
+uv tool install mempalace --with mempalace-lancedb   # MemPalace installed with uv
+pipx inject mempalace mempalace-lancedb              # MemPalace installed with pipx
+pip install mempalace-lancedb                        # MemPalace installed with pip
 ```
+
+From a checkout, `make plugin` installs it into the uv tool environment in editable mode.
 
 ## Use
 
