@@ -1,0 +1,106 @@
+# Copyright (c) 2026 Six After, Inc
+#
+# This source code is licensed under the Apache 2.0 License found in the
+# LICENSE file in the root directory of this source tree.
+
+[build-system]
+requires = ["hatchling>=1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mempalace-lancedb"
+version = "0.1.0"
+description = "A LanceDB storage backend for MemPalace."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Six After, Inc" }]
+requires-python = ">=3.11"
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Database",
+]
+dependencies = [
+  "mempalace>=3.12.1,<4",
+  "lancedb>=0.42.1",
+  "pyarrow>=27.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "hypothesis>=6.179.0",
+  "mypy>=2.5.0",
+  "pip-audit>=2.10.1",
+  "pytest>=9.2.0",
+  "pytest-benchmark>=5.3.1",
+  "pytest-cov>=7.1.0",
+  "ruff>=0.17.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/sixafter/mempalace-lancedb"
+Issues = "https://github.com/sixafter/mempalace-lancedb/issues"
+
+# MemPalace discovers storage backends through this entry point group. The
+# name on the left is the value selected with `--backend` or
+# MEMPALACE_BACKEND.
+[project.entry-points."mempalace.backends"]
+lance = "mempalace_lancedb:LanceBackend"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mempalace_lancedb"]
+
+# The sdist lists its contents explicitly, so files ignored only by a
+# developer's global git excludes never ship.
+[tool.hatch.build.targets.sdist]
+include = ["src/mempalace_lancedb", "tests", "CHANGELOG", "LICENSE", "README.md"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["B", "D", "E", "F", "I", "N", "RUF", "S", "SIM", "UP", "W"]
+
+ignore = [
+  # Lance predicates are SQL strings; every value in them goes through quote().
+  "S608",
+  # The class docstring documents construction.
+  "D107",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest expresses expectations; benchmark data needs no
+# cryptographic randomness.
+"tests/**" = ["D", "S101", "S311"]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.11"
+strict = true
+# mempalace ships py.typed but leaves most of its functions unannotated.
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+# lancedb and pyarrow ship without complete type information.
+module = ["lancedb", "lancedb.*", "pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+markers = [
+  "benchmark: performance benchmarks, run by `make bench`",
+  "fuzz: Hypothesis property tests, run by `make fuzz`",
+]
+addopts = "--strict-markers"
