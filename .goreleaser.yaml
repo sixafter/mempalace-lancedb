@@ -11,6 +11,10 @@ snapshot:
 
 project_name: mempalace-lancedb
 
+# GoReleaser empties this directory on --clean, so it MUST NOT be dist/, where
+# the wheel and sdist are downloaded.
+dist: build/goreleaser
+
 # The wheel and sdist are built by uv before GoReleaser runs; GoReleaser only
 # writes the changelog, checksums and signature, and creates the release.
 builds:
@@ -48,7 +52,7 @@ checksum:
   extra_files:
     - glob: ./dist/*.whl
     - glob: ./dist/*.tar.gz
-    - glob: ./sbom.spdx.json
+    - glob: ./build/sbom.spdx.json
 
 # Keyless signing: cosign signs with a short-lived certificate bound to this
 # workflow's GitHub OIDC identity, so no signing key exists to leak.
@@ -71,6 +75,6 @@ release:
   extra_files:
     - glob: ./dist/*.whl
     - glob: ./dist/*.tar.gz
-    - glob: ./sbom.spdx.json
+    - glob: ./build/sbom.spdx.json
   footer: |
     **Full Changelog**: [CHANGELOG](https://github.com/sixafter/mempalace-lancedb/tree/main/CHANGELOG/CHANGELOG-0.x.md)

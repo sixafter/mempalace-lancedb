@@ -18,6 +18,17 @@ Date format: `YYYY-MM-DD`
 ### Security
 
 ---
+## [0.2.0] - 2026-12-27
+
+### Added
+### Changed
+### Deprecated
+### Removed
+### Fixed
+- **defect:** The release workflow writes the SBOM and GoReleaser's output under `build/`, so GoReleaser sees a clean checkout and keeps the wheel and sdist in `dist/`.
+### Security
+
+---
 ## [0.1.0] - 2026-12-27
 
 ### Added
@@ -38,7 +49,8 @@ Date format: `YYYY-MM-DD`
 - **risk:** Every GitHub Action is pinned by commit SHA.
 - **risk:** `make vuln` accepts chromadb advisories PYSEC-2026-311 and PYSEC-2026-3813 through PYSEC-2026-3815, and orjson advisories PYSEC-2026-4403 through PYSEC-2026-4406. None has a fixed release, both packages are required only through mempalace, and every advisory is in chromadb's server or its HTTP client, which a palace never runs.
 
-[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sixafter/mempalace-lancedb/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sixafter/mempalace-lancedb/compare/443733889febc3da99ed16221a7cd2e57875546d...v0.1.0
 
 [MUST]: https://datatracker.ietf.org/doc/html/rfc2119
