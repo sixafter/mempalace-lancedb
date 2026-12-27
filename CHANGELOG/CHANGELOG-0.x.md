@@ -12,6 +12,7 @@ Date format: `YYYY-MM-DD`
 
 ### Added
 ### Changed
+- **debt:** The README's uv install command uses `--force`, so it also works when MemPalace is already installed.
 ### Deprecated
 ### Removed
 ### Fixed

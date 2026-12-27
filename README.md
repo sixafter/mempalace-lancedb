@@ -12,9 +12,9 @@ Vector search is exact cosine distance with no approximate index. Keyword search
 Install the backend into the same environment as MemPalace:
 
 ```sh
-uv tool install mempalace --with mempalace-lancedb   # MemPalace installed with uv
-pipx inject mempalace mempalace-lancedb              # MemPalace installed with pipx
-pip install mempalace-lancedb                        # MemPalace installed with pip
+uv tool install --force mempalace --with mempalace-lancedb   # MemPalace installed with uv
+pipx inject mempalace mempalace-lancedb                      # MemPalace installed with pipx
+pip install mempalace-lancedb                                # MemPalace installed with pip
 ```
 
 From a checkout, `make plugin` installs it into the uv tool environment in editable mode.
