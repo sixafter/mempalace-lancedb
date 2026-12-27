@@ -103,13 +103,18 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: echo "flags=--snapshot --skip=sign" >> "$GITHUB_ENV"
 
+      # Generated files go under the ignored build/ directory; GoReleaser
+      # refuses to release from a checkout with untracked files.
+      - name: Prepare Build Directory
+        run: mkdir -p build
+
       # Ref: https://github.com/anchore/sbom-action
       - name: Generate SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
-          output-file: sbom.spdx.json
+          output-file: build/sbom.spdx.json
           upload-artifact: false
           upload-release-assets: false
 
@@ -126,7 +131,7 @@ jobs:
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-path: dist/*
-          sbom-path: sbom.spdx.json
+          sbom-path: build/sbom.spdx.json
 
       # Ref: https://github.com/sigstore/cosign-installer
       - name: Install Cosign
