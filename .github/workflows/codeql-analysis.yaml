@@ -23,6 +23,17 @@ on:
       - 'LICENSE'
       - '**/*.md'
 
+  pull_request:
+    branches:
+      - main
+
+    paths-ignore:
+      - 'CHANGELOG/**'
+      - 'CODEOWNERS'
+      - 'docs/**'
+      - 'LICENSE'
+      - '**/*.md'
+
   schedule:
     # * * * * * <command to execute>
     # | | | | |
