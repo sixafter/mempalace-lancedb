@@ -1,0 +1,76 @@
+# Copyright (c) 2026 Six After, Inc
+#
+# This source code is licensed under the Apache 2.0 License found in the
+# LICENSE file in the root directory of this source tree.
+
+# Ref: https://goreleaser.com/customization/
+version: 2
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-alpha"
+
+project_name: mempalace-lancedb
+
+# The wheel and sdist are built by uv before GoReleaser runs; GoReleaser only
+# writes the changelog, checksums and signature, and creates the release.
+builds:
+  - skip: true
+
+changelog:
+  sort: asc
+  use: github
+  format: "{{.SHA}}: {{.Message}} (@{{.AuthorUsername}})"
+  abbrev: 0
+  filters:
+    include:
+      - "(?i)^feature:"
+      - "(?i)^defect:"
+      - "(?i)^debt:"
+      - "(?i)^risk:"
+  groups:
+    - title: "Features"
+      regexp: '(?i)^.*?feature(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: "Defects"
+      regexp: '(?i)^.*?defect(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: "Technical Debt"
+      regexp: '(?i)^.*?debt(\([[:word:]]+\))??!?:.+$'
+      order: 2
+    - title: "Technical Risk"
+      regexp: '(?i)^.*?risk(\([[:word:]]+\))??!?:.+$'
+      order: 3
+    - title: Others
+      order: 999
+
+checksum:
+  name_template: "checksums.txt"
+  extra_files:
+    - glob: ./dist/*.whl
+    - glob: ./dist/*.tar.gz
+    - glob: ./sbom.spdx.json
+
+# Keyless signing: cosign signs with a short-lived certificate bound to this
+# workflow's GitHub OIDC identity, so no signing key exists to leak.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - "--bundle=${signature}"
+      - "${artifact}"
+
+release:
+  github:
+    owner: sixafter
+    name: mempalace-lancedb
+  name_template: "v{{ .Version }}"
+  extra_files:
+    - glob: ./dist/*.whl
+    - glob: ./dist/*.tar.gz
+    - glob: ./sbom.spdx.json
+  footer: |
+    **Full Changelog**: [CHANGELOG](https://github.com/sixafter/mempalace-lancedb/tree/main/CHANGELOG/CHANGELOG-0.x.md)
