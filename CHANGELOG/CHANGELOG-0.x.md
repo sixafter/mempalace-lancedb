@@ -14,11 +14,15 @@ Date format: `YYYY-MM-DD`
 - **debt:** The README shows the project's OpenSSF Baseline badge.
 - **debt:** The README documents how to verify a release and its signer.
 ### Changed
+- **debt:** `tmp/` is ignored.
 - **debt:** The README's uv install command uses `--force`, so it also works when MemPalace is already installed.
 ### Deprecated
 ### Removed
 ### Fixed
 ### Security
+- **risk:** Only repository admins can create, move or delete `v*` tags.
+- **risk:** GitHub releases are immutable once published.
+- **risk:** The release workflow refuses a tag whose commit is not on main.
 
 ---
 ## [0.2.0] - 2026-12-27
