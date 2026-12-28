@@ -225,3 +225,6 @@ __marimo__/
 # Local tooling output
 .benchmarks/
 junit.xml
+
+# Scratch files
+tmp/
