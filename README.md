@@ -2,10 +2,62 @@
 
 [![CI](https://github.com/sixafter/mempalace-lancedb/workflows/ci/badge.svg)](https://github.com/sixafter/mempalace-lancedb/actions)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18901/baseline)](https://www.bestpractices.dev/projects/18901)
 
 A [LanceDB](https://lancedb.com) storage backend for [MemPalace](https://github.com/MemPalace/mempalace). MemPalace finds it through the `mempalace.backends` entry point as `lance`.
 
 Vector search is exact cosine distance with no approximate index. Keyword search uses LanceDB's full-text index. Filters return the same rows as MemPalace's built-in backends.
+
+## Verify with Cosign
+
+[Cosign](https://github.com/sigstore/cosign) is used to sign releases for integrity verification. Releases are signed keyless: the signer is this repository's release workflow at the release tag.
+
+To verify the integrity of the release, follow these steps:
+
+```sh
+# Fetch the latest release tag from GitHub API (e.g., "v0.2.0")
+TAG=$(curl -s https://api.github.com/repos/sixafter/mempalace-lancedb/releases/latest | jq -r .tag_name)
+
+# Remove leading "v" for filenames (e.g., "v0.2.0" -> "0.2.0")
+VERSION=${TAG#v}
+
+# ---------------------------------------------------------------------
+# Verify the checksums manifest using Sigstore bundles
+# ---------------------------------------------------------------------
+
+curl -LO "https://github.com/sixafter/mempalace-lancedb/releases/download/${TAG}/checksums.txt"
+curl -LO "https://github.com/sixafter/mempalace-lancedb/releases/download/${TAG}/checksums.txt.sigstore.json"
+
+# Verify the manifest was signed by the release workflow at this tag
+cosign verify-blob \
+  --certificate-identity "https://github.com/sixafter/mempalace-lancedb/.github/workflows/release.yaml@refs/tags/${TAG}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --bundle "checksums.txt.sigstore.json" \
+  "checksums.txt"
+
+# ---------------------------------------------------------------------
+# Confirm local artifact integrity
+# ---------------------------------------------------------------------
+
+curl -LO "https://github.com/sixafter/mempalace-lancedb/releases/download/${TAG}/mempalace_lancedb-${VERSION}-py3-none-any.whl"
+curl -LO "https://github.com/sixafter/mempalace-lancedb/releases/download/${TAG}/mempalace_lancedb-${VERSION}.tar.gz"
+
+shasum -a 256 --ignore-missing -c checksums.txt
+
+# ---------------------------------------------------------------------
+# Verify build provenance
+# ---------------------------------------------------------------------
+
+gh attestation verify "mempalace_lancedb-${VERSION}-py3-none-any.whl" \
+  --repo sixafter/mempalace-lancedb \
+  --signer-workflow sixafter/mempalace-lancedb/.github/workflows/release.yaml
+```
+
+If valid, Cosign will output:
+
+```shell
+Verified OK
+```
 
 ## Install
 
