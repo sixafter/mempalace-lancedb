@@ -3,6 +3,8 @@
 [![CI](https://github.com/sixafter/mempalace-lancedb/workflows/ci/badge.svg)](https://github.com/sixafter/mempalace-lancedb/actions)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 [![OpenSSF Baseline](https://www.bestpractices.dev/projects/18901/baseline)](https://www.bestpractices.dev/projects/18901)
+[![Quality gate status](https://sonarcloud.io/api/project_badges/measure?project=six-after_mempalace-lancedb&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=six-after_mempalace-lancedb)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=six-after_mempalace-lancedb&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=six-after_mempalace-lancedb)
 
 A [LanceDB](https://lancedb.com) storage backend for [MemPalace](https://github.com/MemPalace/mempalace). MemPalace finds it through the `mempalace.backends` entry point as `lance`.
 
