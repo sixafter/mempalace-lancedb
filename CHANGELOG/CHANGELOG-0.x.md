@@ -13,6 +13,7 @@ Date format: `YYYY-MM-DD`
 ### Added
 - **debt:** The README shows the project's OpenSSF Baseline badge.
 - **debt:** The README documents how to verify a release and its signer.
+- **debt:** The README shows the SonarQube Cloud quality gate and security rating badges.
 ### Changed
 - **debt:** `tmp/` is ignored.
 - **debt:** The README's uv install command uses `--force`, so it also works when MemPalace is already installed.
