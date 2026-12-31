@@ -11,6 +11,16 @@ Date format: `YYYY-MM-DD`
 ## [Unreleased]
 
 ### Added
+### Changed
+### Deprecated
+### Removed
+### Fixed
+### Security
+
+---
+## [0.3.0] - 2026-12-30
+
+### Added
 - **debt:** The README shows the project's OpenSSF Baseline badge.
 - **debt:** The README documents how to verify a release and its signer.
 - **debt:** The README shows the SonarQube Cloud quality gate and security rating badges.
@@ -57,7 +67,8 @@ Date format: `YYYY-MM-DD`
 - **risk:** Every GitHub Action is pinned by commit SHA.
 - **risk:** `make vuln` accepts chromadb advisories PYSEC-2026-311 and PYSEC-2026-3813 through PYSEC-2026-3815, and orjson advisories PYSEC-2026-4403 through PYSEC-2026-4406. None has a fixed release, both packages are required only through mempalace, and every advisory is in chromadb's server or its HTTP client, which a palace never runs.
 
-[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/sixafter/mempalace-lancedb/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sixafter/mempalace-lancedb/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sixafter/mempalace-lancedb/compare/443733889febc3da99ed16221a7cd2e57875546d...v0.1.0
 

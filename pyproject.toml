@@ -9,7 +9,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mempalace-lancedb"
-version = "0.2.0"
+version = "0.3.0"
 description = "A LanceDB storage backend for MemPalace."
 readme = "README.md"
 license = "Apache-2.0"
