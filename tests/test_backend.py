@@ -8,6 +8,7 @@
 import importlib.metadata
 import json
 import os
+import random
 from datetime import timedelta
 
 import pytest
@@ -21,6 +22,7 @@ from mempalace.backends.base import (
     UnsupportedFilterError,
     UnsupportedMaintenanceKindError,
 )
+from mempalace.timeutil import recency_key
 
 from mempalace_lancedb import LanceBackend
 from mempalace_lancedb import backend as backend_module
@@ -184,6 +186,34 @@ def test_get_recent_orders_by_instant_across_timestamp_forms(collection):
     assert collection.get_recent(limit=1).ids == ["new"]
 
 
+@pytest.mark.parametrize("junk", [None, "not a date"])
+def test_get_recent_matches_a_full_ordering(collection, junk):
+    # Only rows above a text floor are parsed; the answer MUST equal ordering
+    # every row by instant, across zones, forms and leading whitespace.
+    stamps = [f"2026-03-{day:02d}T12:00:00Z" for day in range(1, 21)]
+    stamps += [
+        "2026-03-20T23:30:00-14:00",  # the newest instant, but not the newest text
+        "2026-03-21T01:00:00+14:00",  # the newest text, but an older instant
+        " 2026-03-20T18:00:00Z",
+        "20260320T190000Z",
+        "2026-03-20",
+        "",
+    ]
+    if junk:
+        stamps.append(junk)
+    rows = [(f"d{i}", "x", {"filed_at": stamp}, E1) for i, stamp in enumerate(stamps)]
+    _add(collection, [*rows, ("missing", "x", {}, E1), ("number", "x", {"filed_at": 5}, E1)])
+    everything = collection.get(include=["metadatas"])
+    order = sorted(
+        zip(everything.ids, everything.metadatas, strict=True),
+        key=lambda row: recency_key(row[1].get("filed_at")),
+        reverse=True,
+    )
+    expected = [doc_id for doc_id, _ in order]
+    for limit in (1, 2, 5, 10, len(expected)):
+        assert collection.get_recent(limit=limit).ids == expected[:limit]
+
+
 def test_facet_counts_include_values_that_are_not_strings(collection):
     _add(
         collection,
@@ -329,6 +359,61 @@ def test_compaction_never_rewrites_a_full_fragment(palace, monkeypatch):
     assert full <= set(os.listdir(data_dir)), "a full fragment was rewritten"
 
 
+def test_large_tables_compact_less_often(collection, monkeypatch):
+    monkeypatch.setattr(backend_module, "_COMPACT_EVERY_VERSIONS", 2)
+    runs = []
+    monkeypatch.setattr(collection, "_optimize", lambda table: runs.append(table.version))
+    _add(collection, [("seed", "x", {}, E1)])
+    runs.clear()
+    for i in range(16):
+        _add(collection, [(f"small{i}", "x", {}, E1)])
+    small = len(runs)
+    runs.clear()
+    monkeypatch.setattr(backend_module, "_LARGE_TABLE_ROWS", 1)
+    for i in range(16):
+        _add(collection, [(f"large{i}", "x", {}, E1)])
+    assert small == 8
+    assert len(runs) == 2
+    # Large writes leave many rows outside the indexes, so they do not wait.
+    runs.clear()
+    monkeypatch.setattr(backend_module, "_MAX_UNINDEXED_ROWS", 0)
+    for i in range(16):
+        _add(collection, [(f"bulk{i}", "x", {}, E1)])
+    assert len(runs) == 8
+
+
+def test_merge_uses_the_id_index_only_while_it_covers_most_rows(collection, monkeypatch):
+    # Sorting many uncovered rows exhausts Lance's memory pool on a big table.
+    _add(collection, [(f"d{i}", "x", {}, E1) for i in range(200)])
+    collection.run_maintenance("compact")
+    table = collection._open_table()
+    assert collection._unindexed_rows(table) == 0
+    assert collection._merge(table)._use_index
+    _add(collection, [(f"e{i}", "x", {}, E1) for i in range(50)])
+    assert collection._unindexed_rows(table) == 50
+    assert not collection._merge(table)._use_index
+    # Either way an existing id is replaced, never duplicated.
+    collection.upsert(ids=["d1", "e1"], documents=["y", "y"], embeddings=[E1, E1])
+    assert collection.count() == 250
+    assert collection.get(ids=["d1", "e1"]).documents == ["y", "y"]
+
+
+def test_exact_search_scans_scopes_of_middling_size(collection):
+    # Reading a tenth of the vectors through an index is slower than a scan.
+    _add(
+        collection,
+        [
+            (f"d{i}", "x", {"wing": "tenth" if i % 10 == 0 else "one" if i == 1 else "most"}, E1)
+            for i in range(400)
+        ],
+    )
+    table = collection._open_table()
+    scans = {w: collection._scan_scope(table, f"wing = '{w}'") for w in ("one", "tenth", "most")}
+    assert scans == {"one": False, "tenth": True, "most": False}
+    hits = collection.query(query_embeddings=[E1], n_results=400, where={"wing": "tenth"})
+    assert len(hits.ids[0]) == 40
+
+
 def test_compact_maintenance_runs_and_unknown_kinds_are_refused(collection):
     assert collection.run_maintenance("compact").status == "noop"
     for i in range(5):
@@ -339,6 +424,178 @@ def test_compact_maintenance_runs_and_unknown_kinds_are_refused(collection):
     assert collection.count() == 5
     with pytest.raises(UnsupportedMaintenanceKindError):
         collection.run_maintenance("reindex")
+
+
+def _indexed(col):
+    return {column for index in col._open_table().list_indices() for column in index.columns}
+
+
+SCALAR_INDEXED = {"id", "source_file", "wing", "room"}
+
+
+def test_a_table_without_scalar_indexes_gets_them_on_the_next_write(backend, palace, collection):
+    # Palaces written by 0.3.0 and earlier have only the full-text index.
+    _add(collection, [("a", "x", {"wing": "w"}, E1)])
+    table = collection._open_table()
+    for index in list(table.list_indices()):
+        if set(index.columns) & SCALAR_INDEXED:
+            table.drop_index(index.name)
+    reopened = backend.get_collection(palace=palace, collection_name="mempalace_drawers")
+    assert reopened.get(where={"wing": "w"}).ids == ["a"]
+    assert not _indexed(reopened) & SCALAR_INDEXED, "a read built an index"
+    _add(reopened, [("b", "x", {"wing": "w"}, E1)])
+    assert _indexed(reopened) >= SCALAR_INDEXED
+
+
+def test_rows_written_after_an_index_was_built_are_found(collection):
+    _add(collection, [(f"d{i}", "x", {"wing": "w", "room": "r"}, E1) for i in range(20)])
+    collection.run_maintenance("compact")
+    _add(collection, [("late", "x", {"wing": "w", "room": "s"}, E2)])
+    collection.upsert(ids=["d3"], documents=["y"], metadatas=[{"wing": "v"}], embeddings=[E1])
+    collection.delete(ids=["d4"])
+    assert collection.count() == 20
+    assert collection.get(ids=["late", "d3", "d4"]).ids == ["late", "d3"]
+    assert collection.get(where={"wing": "v"}).ids == ["d3"]
+    assert "d3" not in collection.get(where={"wing": "w"}).ids
+    assert collection.query(query_embeddings=[E2], n_results=1, where={"room": "s"}).ids == [
+        ["late"]
+    ]
+
+
+# ----------------------------------------------------------------------
+# Approximate search
+# ----------------------------------------------------------------------
+
+ANN_ROWS = 600
+
+
+@pytest.fixture
+def small_ann(monkeypatch):
+    monkeypatch.setattr(backend_module, "_ANN_MIN_ROWS", ANN_ROWS // 2)
+
+
+def _ann_rows():
+    rng = random.Random(0)
+    return [
+        (
+            f"d{i}",
+            "even" if i % 2 == 0 else "odd",
+            {"wing": "small" if i % 10 == 0 else "big", "n": i},
+            [rng.gauss(0, 1) for _ in range(8)],
+        )
+        for i in range(ANN_ROWS)
+    ]
+
+
+def _open(backend, palace, **options):
+    return backend.get_collection(
+        palace=palace, collection_name="mempalace_drawers", create=True, options=options
+    )
+
+
+def _searches(monkeypatch):
+    """Records whether each search was allowed to use the vector index."""
+    used = []
+    decide = backend_module.LanceCollection._use_vector_index
+
+    def spy(self, table, predicate):
+        used.append(decide(self, table, predicate))
+        return used[-1]
+
+    monkeypatch.setattr(backend_module.LanceCollection, "_use_vector_index", spy)
+    return used
+
+
+def test_exact_is_the_default_and_ignores_an_existing_index(
+    backend, palace, small_ann, monkeypatch
+):
+    monkeypatch.delenv(backend_module.SEARCH_MODE_ENV, raising=False)
+    rows = _ann_rows()
+    _add(_open(backend, palace, search="approximate"), rows)
+    _add(_open(backend, palace, search="approximate"), [("last", "x", {}, [1.0] * 8)])
+    exact = _open(backend, palace)
+    assert "vector" in _indexed(exact)
+    used = _searches(monkeypatch)
+    exact.query(query_embeddings=[rows[0][3]], n_results=5)
+    assert used == [False]
+    assert exact.maintenance_state()["search"] == "exact"
+
+
+def test_exact_mode_never_builds_a_vector_index(backend, palace, small_ann, monkeypatch):
+    monkeypatch.delenv(backend_module.SEARCH_MODE_ENV, raising=False)
+    col = _open(backend, palace)
+    _add(col, _ann_rows())
+    _add(col, [("last", "x", {}, [1.0] * 8)])
+    assert "vector" not in _indexed(col)
+
+
+def test_approximate_search_uses_the_index_only_for_broad_scopes(
+    backend, palace, small_ann, monkeypatch
+):
+    rows = _ann_rows()
+    col = _open(backend, palace, search="approximate")
+    _add(col, rows)
+    # The table was too small to index when the first batch arrived.
+    assert "vector" not in _indexed(col)
+    target = [5.0] + [0.0] * 7
+    _add(col, [("late", "x", {"wing": "big"}, target)])
+    assert "vector" in _indexed(col)
+    assert col.maintenance_state()["vector_index"] is not None
+
+    exact = _open(backend, palace, search="exact")
+    used = _searches(monkeypatch)
+    cases = [
+        ({}, True),
+        ({"where": {"wing": "big"}}, True),
+        ({"where": {"wing": "small"}}, False),  # too narrow a scope
+    ]
+    for scope, expected in cases:
+        used.clear()
+        got = col.query(query_embeddings=[target], n_results=10, **scope)
+        assert used == [expected], scope
+        want = exact.query(query_embeddings=[target], n_results=10, **scope)
+        # Every partition of so small an index is probed, so results are exact.
+        assert got.ids == want.ids
+        assert got.distances[0] == pytest.approx(want.distances[0], abs=1e-5)
+    # The row written after the index was built is found.
+    assert col.query(query_embeddings=[target], n_results=1).ids == [["late"]]
+
+
+def test_approximate_search_stays_exact_when_python_rechecks_rows(
+    backend, palace, small_ann, monkeypatch
+):
+    rows = _ann_rows()
+    col = _open(backend, palace, search="approximate")
+    _add(col, rows)
+    _add(col, [("late", "x", {"n": -1}, [1.0] * 8)])
+    used = _searches(monkeypatch)
+    hits = col.query(query_embeddings=[rows[0][3]], n_results=ANN_ROWS, where={"n": {"$gte": 300}})
+    assert len(hits.ids[0]) == 300
+    hits = col.query(
+        query_embeddings=[rows[0][3]], n_results=ANN_ROWS, where_document={"$contains": "even"}
+    )
+    assert len(hits.ids[0]) == 300
+    assert not any(used)
+
+
+def test_approximate_search_returns_as_many_rows_as_exact(backend, palace, small_ann, monkeypatch):
+    # An index search returns only rows from the partitions it probed.
+    monkeypatch.setattr(backend_module, "_ANN_NPROBES", 1)
+    rows = _ann_rows()
+    col = _open(backend, palace, search="approximate")
+    _add(col, rows)
+    _add(col, [("late", "x", {}, [1.0] * 8)])
+    hits = col.query(query_embeddings=[rows[0][3]], n_results=ANN_ROWS + 50)
+    assert len(hits.ids[0]) == ANN_ROWS + 1
+
+
+def test_search_mode_comes_from_options_then_the_environment(backend, palace, monkeypatch):
+    monkeypatch.setenv(backend_module.SEARCH_MODE_ENV, "Approximate")
+    assert _open(backend, palace)._approximate
+    assert not _open(backend, palace, search="exact")._approximate
+    monkeypatch.setenv(backend_module.SEARCH_MODE_ENV, "fast")
+    with pytest.raises(ValueError, match="search mode"):
+        _open(backend, palace)
 
 
 def test_collection_exposes_its_backend_for_capability_checks(collection):

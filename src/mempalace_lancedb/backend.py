@@ -17,9 +17,9 @@ dimension is only known once the first embeddings arrive.
 
 Every value is stored in MemPalace's stored-text form (``prepare_stored_write``)
 and decoded on read, so text that cannot be stored verbatim round-trips the
-same way it does on the built-in backends. Vector search is exact: there is no
-ANN index, so ``query`` ranks every row that passes the filter by cosine
-distance.
+same way it does on the built-in backends. Vector search is exact by default:
+``query`` ranks every row that passes the filter by cosine distance. The opt-in
+approximate mode answers broad searches of a large table from an IVF_SQ index.
 """
 
 from __future__ import annotations
@@ -37,7 +37,8 @@ from typing import Any
 
 import lancedb
 import pyarrow as pa
-from lancedb.index import FTS
+import pyarrow.compute as pc
+from lancedb.index import FTS, Bitmap, BTree, IvfSq
 from mempalace.backends._filters import (
     matches_where,
     matches_where_document,
@@ -71,7 +72,7 @@ from mempalace.stored_text import (
     index_text,
     prepare_stored_write,
 )
-from mempalace.timeutil import recency_key
+from mempalace.timeutil import recency_floor, recency_key
 
 from ._sql import PROMOTED_FIELDS, id_in, quote, translate
 
@@ -95,6 +96,19 @@ _ID_CHUNK = 500
 # itself, because a palace is written by many short-lived processes.
 _COMPACT_EVERY_VERSIONS = 64
 
+# Compacting also merges the table's indexes, which takes about a second at a
+# million rows. A table of at least ``_LARGE_TABLE_ROWS`` therefore compacts
+# this many times less often, unless large writes have left more than
+# ``_MAX_UNINDEXED_ROWS`` rows outside its indexes.
+_LARGE_TABLE_ROWS = 100_000
+_LARGE_TABLE_INTERVAL_FACTOR = 4
+_MAX_UNINDEXED_ROWS = 20_000
+
+# A merge that uses the ``id`` index also sorts every row the index does not
+# cover, which is slower than a plain scan of the ids, and can exhaust Lance's
+# memory pool, once those rows exceed about this share of the table.
+_MERGE_MAX_UNINDEXED_SHARE = 0.02
+
 # Every writer holds the palace lock, so only a read that started before a
 # compaction can still need an old version's files, and reads take seconds.
 _VERSION_RETENTION = timedelta(minutes=5)
@@ -108,6 +122,42 @@ _TARGET_ROWS_PER_FRAGMENT = 8192
 # enough survive or the candidates run out.
 _WIDEN_FACTOR = 4
 _MIN_CANDIDATES = 64
+
+# Columns with a scalar index: ``id`` for lookups and merges, the others for the
+# filters MemPalace scopes searches with. An index changes speed, never results.
+_SCALAR_INDEXES: tuple[tuple[str, Any], ...] = (
+    ("id", BTree),
+    ("source_file", BTree),
+    ("wing", Bitmap),
+    ("room", Bitmap),
+)
+
+# An exact vector search that finds its rows through a scalar index reads their
+# vectors one by one. Between these shares of the table that is up to nine times
+# slower than scanning, so the index is not used. Above the upper one Lance
+# scans anyway.
+_INDEXED_SCOPE_MAX_SHARE = 0.01
+_SCANNED_SCOPE_MIN_SHARE = 0.34
+
+# Selects the vector search mode when ``options["search"]`` does not. MemPalace
+# core passes no backend options of its own, so this is how its users opt in.
+SEARCH_MODE_ENV = "MEMPALACE_LANCE_SEARCH"
+_SEARCH_MODES = ("exact", "approximate")
+
+# Below this many rows an exact scan takes about 10 ms or less, so approximate
+# mode neither builds nor uses the vector index.
+_ANN_MIN_ROWS = 100_000
+
+# The index is used only when the filter keeps at least this share of the table.
+# The rows of a narrower scope are often outside the probed partitions: recall
+# was about 0.5 for a scope of 7% of the rows, and 0.99 for one of 93%.
+_ANN_MIN_SHARE = 0.5
+
+# Partitions searched, and candidates re-ranked by exact distance per result.
+# Quantized distances cannot order a cluster of near-identical drawers, so a
+# smaller refine factor can miss all of its nearest members.
+_ANN_NPROBES = 40
+_ANN_REFINE_FACTOR = 30
 
 
 def _schema(dimension: int) -> pa.Schema:
@@ -149,6 +199,19 @@ def _decode_row(document: str | None, metadata_json: str | None) -> tuple[str, d
     metadata = json.loads(metadata_json) if metadata_json else {}
     document, metadata = decode_record(document or "", metadata)
     return document, metadata or {}
+
+
+def _search_mode(options: dict[str, Any]) -> str:
+    """The vector search mode from ``options``, else the environment, else ``exact``.
+
+    Raises:
+        ValueError: The value names no search mode.
+    """
+    value = options.get("search") or os.environ.get(SEARCH_MODE_ENV) or "exact"
+    mode = str(value).strip().lower()
+    if mode not in _SEARCH_MODES:
+        raise ValueError(f"lance search mode must be one of {_SEARCH_MODES}, got {value!r}")
+    return mode
 
 
 class _Palace:
@@ -250,12 +313,16 @@ class LanceCollection(BaseCollection):
         *,
         backend: LanceBackend,
         read_only: bool = False,
+        approximate: bool = False,
     ) -> None:
         self._palace = palace
         self._name = name
         # Core reads capabilities through ``collection._backend``.
         self._backend = backend
         self._read_only = read_only
+        self._approximate = approximate
+        # Whether this handle has seen every index the table should have.
+        self._indexes_ready = False
         self._closed = False
         self._table: Any = None
 
@@ -307,7 +374,51 @@ class LanceCollection(BaseCollection):
                 f"lance collection {self._name!r} expects embedding dimension "
                 f"{stored}, got {dimension}"
             )
+        self._ensure_indexes(table)
         return table
+
+    @staticmethod
+    def _indexed_columns(table: Any) -> set[str]:
+        """The columns of ``table`` that have an index."""
+        return {column for index in table.list_indices() for column in index.columns}
+
+    def _ensure_indexes(self, table: Any) -> None:
+        """Build the indexes the table lacks, such as one an older release created.
+
+        Rows written after an index is built are still found: Lance scans them
+        until compaction adds them to the index. The caller MUST hold the palace
+        write lock.
+        """
+        if self._indexes_ready:
+            return
+        indexed = self._indexed_columns(table)
+        for column, config in _SCALAR_INDEXES:
+            if column not in indexed:
+                table.create_index(column, config=config())
+        if self._approximate and "vector" not in indexed:
+            if table.count_rows() < _ANN_MIN_ROWS:
+                return
+            table.create_index("vector", config=IvfSq(distance_type="cosine"))
+        self._indexes_ready = True
+
+    @staticmethod
+    def _unindexed_rows(table: Any) -> int:
+        """Rows the ``id`` index does not cover; every row when there is no index."""
+        for index in table.list_indices():
+            if list(index.columns) == ["id"]:
+                stats = table.index_stats(index.name)
+                if stats is not None:
+                    return int(stats.num_unindexed_rows)
+        return int(table.count_rows())
+
+    def _merge(self, table: Any) -> Any:
+        """A merge on ``id`` that uses the index only while it covers most rows."""
+        unindexed = self._unindexed_rows(table)
+        covered = (
+            unindexed <= _MAX_UNINDEXED_ROWS
+            and unindexed <= table.count_rows() * _MERGE_MAX_UNINDEXED_SHARE
+        )
+        return table.merge_insert("id").use_index(covered)
 
     @staticmethod
     def _optimize(table: Any) -> None:
@@ -323,22 +434,32 @@ class LanceCollection(BaseCollection):
         ``before`` is the table version just before the write. The caller MUST
         hold the palace write lock.
         """
-        if int(table.version) // _COMPACT_EVERY_VERSIONS != before // _COMPACT_EVERY_VERSIONS:
-            self._optimize(table)
+        after = int(table.version)
+        interval = _COMPACT_EVERY_VERSIONS
+        if after // interval == before // interval:
+            return
+        if (
+            table.count_rows() >= _LARGE_TABLE_ROWS
+            and self._unindexed_rows(table) <= _MAX_UNINDEXED_ROWS
+        ):
+            interval *= _LARGE_TABLE_INTERVAL_FACTOR
+            if after // interval == before // interval:
+                return
+        self._optimize(table)
 
     # ------------------------------------------------------------------
     # Reading
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _scan(
+    def _scan_arrow(
         table: Any,
         predicate: str | None,
         columns: list[str],
         *,
         limit: int | None = None,
         offset: int | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> pa.Table:
         """Rows of ``columns`` matching ``predicate``, read in one call."""
         query = table.search().select(columns).limit(limit)
         if predicate:
@@ -349,7 +470,22 @@ class LanceCollection(BaseCollection):
             query = query.scan_in_order()
         if offset:
             query = query.offset(offset)
-        rows: list[dict[str, Any]] = query.to_arrow().to_pylist()
+        return query.to_arrow()
+
+    @classmethod
+    def _scan(
+        cls,
+        table: Any,
+        predicate: str | None,
+        columns: list[str],
+        *,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """``_scan_arrow`` as one dict per row."""
+        rows: list[dict[str, Any]] = cls._scan_arrow(
+            table, predicate, columns, limit=limit, offset=offset
+        ).to_pylist()
         return rows
 
     @staticmethod
@@ -510,9 +646,11 @@ class LanceCollection(BaseCollection):
         where_document: dict[str, Any] | None = None,
         include: list[str] | None = None,
     ) -> QueryResult:
-        """Records nearest each query embedding by exact cosine distance.
+        """Records nearest each query embedding by cosine distance.
 
-        Every row that passes the filters is ranked; there is no approximate index.
+        Every row that passes the filters is ranked, unless the collection was
+        opened in approximate mode and ``_use_vector_index`` allows the index.
+        Distances are exact in both modes.
 
         Raises:
             ValueError: ``query_texts`` was passed; this backend needs embeddings.
@@ -542,6 +680,9 @@ class LanceCollection(BaseCollection):
             "_distance",
         ]
 
+        use_index = not recheck and self._use_vector_index(table, predicate)
+        if predicate and not use_index and self._scan_scope(table, predicate):
+            predicate, _ = translate(where, indexed=False)
         result = QueryResult.empty(0, spec.embeddings)
         for query_vector in query_embeddings:
             vector = [float(x) for x in query_vector]
@@ -557,13 +698,18 @@ class LanceCollection(BaseCollection):
                     builder = (
                         table.search(vector, vector_column_name="vector")
                         .distance_type("cosine")
-                        .bypass_vector_index()
                         .select(columns)
                         .limit(fetch)
                     )
                     if predicate:
                         builder = builder.where(predicate, prefilter=True)
-                    raw: list[dict[str, Any]] = builder.to_arrow().to_pylist()
+                    raw: list[dict[str, Any]] = []
+                    if use_index:
+                        probed = builder.nprobes(_ANN_NPROBES).refine_factor(_ANN_REFINE_FACTOR)
+                        raw = probed.to_arrow().to_pylist()
+                    if len(raw) < fetch:
+                        # Exact mode, or the probed partitions held too few rows.
+                        raw = builder.bypass_vector_index().to_arrow().to_pylist()
                     return raw
 
                 hits = self._top_hits(search, n_results, recheck, where, where_document)
@@ -576,6 +722,23 @@ class LanceCollection(BaseCollection):
             if spec.embeddings and result.embeddings is not None:
                 result.embeddings.append([hit["embedding"] for hit in hits])
         return result
+
+    def _use_vector_index(self, table: Any, predicate: str | None) -> bool:
+        """Whether a search scoped by ``predicate`` may use the approximate index."""
+        if not self._approximate or "vector" not in self._indexed_columns(table):
+            return False
+        total = int(table.count_rows())
+        if total < _ANN_MIN_ROWS:
+            return False
+        return predicate is None or table.count_rows(predicate) >= total * _ANN_MIN_SHARE
+
+    def _scan_scope(self, table: Any, predicate: str) -> bool:
+        """Whether an exact search finds ``predicate``'s rows faster without an index."""
+        if "wing" not in self._indexed_columns(table):
+            # Nothing to avoid, and counting the rows would need a scan.
+            return False
+        share = int(table.count_rows(predicate)) / max(1, int(table.count_rows()))
+        return _INDEXED_SCOPE_MAX_SHARE < share < _SCANNED_SCOPE_MIN_SHARE
 
     def _top_hits(
         self,
@@ -671,8 +834,9 @@ class LanceCollection(BaseCollection):
     ) -> GetResult:
         """Newest ``limit`` records by the instant in ``order_field``.
 
-        Exact at any size: the order key of every matching row is read, then
-        only the top ``limit`` rows are fetched in full.
+        Exact at any size: the order key of every matching row is read, the
+        rows that can be among the newest are ordered by instant, and only the
+        top ``limit`` of them are fetched in full.
         """
         if limit <= 0:
             return GetResult.empty()
@@ -684,9 +848,10 @@ class LanceCollection(BaseCollection):
         if exact and order_field in PROMOTED_FIELDS:
             # A promoted column holds string values only, and a value that is
             # missing or not a string sorts last either way.
+            rows = self._scan_arrow(table, predicate, ["id", order_field])
             keyed = [
                 (raw["id"], recency_key(decode_value(raw[order_field])))
-                for raw in self._scan(table, predicate, ["id", order_field])
+                for raw in self._newest_candidates(rows, order_field, limit).to_pylist()
             ]
         else:
             keyed = [
@@ -699,6 +864,27 @@ class LanceCollection(BaseCollection):
         keyed.sort(key=lambda item: item[1], reverse=True)
         top = [doc_id for doc_id, _ in keyed[:limit]]
         return self.get(ids=top, include=["documents", "metadatas"] if include is None else include)
+
+    @staticmethod
+    def _newest_candidates(rows: pa.Table, order_field: str, limit: int) -> pa.Table:
+        """``rows`` without those that cannot be among the ``limit`` newest.
+
+        Parsing every timestamp dominates the cost of a large table. The newest
+        ``limit`` values by text give a text floor that every newer instant
+        meets, whatever its zone. Order is kept, so ties sort as they did.
+        """
+        if rows.num_rows <= limit:
+            return rows
+        newest = pc.select_k_unstable(rows, k=limit, sort_keys=[(order_field, "descending")])
+        floor = recency_floor(
+            decode_value(value) for value in rows[order_field].take(newest).to_pylist()
+        )
+        if not floor:
+            # A missing or unparseable value is in the way; order every row.
+            return rows
+        values = rows[order_field]
+        # A timestamp with leading whitespace parses, but sorts before any digit.
+        return rows.filter(pc.or_(pc.greater_equal(values, floor), pc.less(values, "0")))
 
     def get_all_rows(
         self, where: dict[str, Any] | None = None, include: list[str] | None = None
@@ -809,8 +995,9 @@ class LanceCollection(BaseCollection):
         predicate, exact = translate(where)
         if exact and field in PROMOTED_FIELDS:
             scope = f"({predicate}) AND " if predicate else ""
-            for raw in self._scan(table, f"{scope}{field} IS NOT NULL", [field]):
-                counts[str(decode_value(raw[field]))] += 1
+            stored = self._scan_arrow(table, f"{scope}{field} IS NOT NULL", [field])[field]
+            for entry in pc.value_counts(stored).to_pylist():
+                counts[str(decode_value(entry["values"]))] += entry["counts"]
             # Non-string values are not promoted; they live in the JSON only.
             for raw in self._scan(table, f"{scope}{field} IS NULL", ["metadata"]):
                 value = _decode_row("", raw["metadata"])[1].get(field)
@@ -921,7 +1108,7 @@ class LanceCollection(BaseCollection):
             table = self._writable_table(dimension)
             batch = self._batch(dimension, ids_, docs, metas, vectors)
             before = int(table.version)
-            table.merge_insert("id").when_not_matched_insert_all().execute(batch)
+            self._merge(table).when_not_matched_insert_all().execute(batch)
             self._after_write(table, before)
 
     def upsert(
@@ -943,7 +1130,7 @@ class LanceCollection(BaseCollection):
             batch = self._batch(dimension, ids_, docs, metas, vectors)
             before = int(table.version)
             (
-                table.merge_insert("id")
+                self._merge(table)
                 .when_matched_update_all()
                 .when_not_matched_insert_all()
                 .execute(batch)
@@ -1002,7 +1189,7 @@ class LanceCollection(BaseCollection):
                 raise BackendError(f"collection {self._name!r} was opened read-only")
             batch = self._batch(dimension, out_ids, out_docs, out_metas, out_vectors)
             before = int(table.version)
-            table.merge_insert("id").when_matched_update_all().execute(batch)
+            self._merge(table).when_matched_update_all().execute(batch)
             self._after_write(table, before)
 
     def delete(
@@ -1078,12 +1265,16 @@ class LanceCollection(BaseCollection):
         table = self._open_table()
         if table is None:
             return {"row_count": 0, "vector_index": None, "consistency_token": {"version": 0}}
+        vector_index = next(
+            (str(index.index_type) for index in table.list_indices() if "vector" in index.columns),
+            None,
+        )
         stats = table.stats()
         fragments = stats.get("fragment_stats", {}) if isinstance(stats, dict) else {}
         return {
             "row_count": int(table.count_rows()),
-            # Search is exact over every row; there is no ANN index.
-            "vector_index": None,
+            "search": "approximate" if self._approximate else "exact",
+            "vector_index": vector_index,
             "fragments": fragments.get("num_fragments"),
             "small_fragments": fragments.get("num_small_fragments"),
             "total_bytes": stats.get("total_bytes") if isinstance(stats, dict) else None,
@@ -1170,7 +1361,10 @@ class LanceBackend(BaseBackend):
                 ``create``.
             **kwargs: ``palace`` (a ``PalaceRef``) or ``palace_path``,
                 ``collection_name``, ``create``, and ``options``, where
-                ``{"read_only": True}`` makes the collection refuse writes.
+                ``{"read_only": True}`` makes the collection refuse writes and
+                ``{"search": "approximate"}`` lets broad searches of a large
+                table use an approximate index. Without ``search``, the
+                ``MEMPALACE_LANCE_SEARCH`` environment variable decides.
 
         Returns:
             The collection. Its table is created on the first write.
@@ -1180,9 +1374,12 @@ class LanceBackend(BaseBackend):
                 is false, or the ``PalaceRef`` has no local path.
             CollectionNotInitializedError: The manifest does not name the
                 collection, and it is not being created.
-            ValueError: The name is not a valid LanceDB table name.
+            ValueError: The name is not a valid LanceDB table name, or the
+                search mode is unknown.
         """
-        palace_ref, collection_name, create, read_only = self._normalize_args(args, kwargs)
+        palace_ref, collection_name, create, options = self._normalize_args(args, kwargs)
+        read_only = bool(options.get("read_only", False))
+        approximate = _search_mode(options) == "approximate"
         self.require_namespace_support(palace_ref)
         path = palace_ref.local_path
         if path is None:
@@ -1202,12 +1399,14 @@ class LanceBackend(BaseBackend):
                 if collection_name not in manifest["collections"]:
                     manifest["collections"][collection_name] = {"embedder_model": None}
                     palace.write_manifest(manifest)
-        return LanceCollection(palace, collection_name, backend=self, read_only=read_only)
+        return LanceCollection(
+            palace, collection_name, backend=self, read_only=read_only, approximate=approximate
+        )
 
     @staticmethod
     def _normalize_args(
         args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> tuple[PalaceRef, str, bool, bool]:
+    ) -> tuple[PalaceRef, str, bool, dict[str, Any]]:
         """Accept ``palace=PalaceRef``, a positional path, or ``palace_path=``.
 
         Core still calls ``get_collection(palace_path, collection_name=...)``.
@@ -1235,11 +1434,10 @@ class LanceBackend(BaseBackend):
         if collection_name is None:
             raise TypeError("collection_name is required")
         create = bool(kwargs.pop("create", False))
-        options = kwargs.pop("options", None) or {}
-        read_only = bool(options.get("read_only", False))
+        options = dict(kwargs.pop("options", None) or {})
         if kwargs:
             raise TypeError("unexpected arguments to get_collection")
-        return path_ref, str(collection_name), create, read_only
+        return path_ref, str(collection_name), create, options
 
     def create_collection(self, palace_path: str, collection_name: str) -> LanceCollection:
         """Open the collection, creating it when it does not exist."""

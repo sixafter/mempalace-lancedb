@@ -18,6 +18,22 @@ Date format: `YYYY-MM-DD`
 ### Security
 
 ---
+## [0.4.0] - 2026-12-31
+
+### Added
+- **feature:** Optional approximate vector search for large palaces. Set `MEMPALACE_LANCE_SEARCH=approximate` to turn it on.
+- **debt:** Benchmarks against the Chroma backend, in `BENCHMARKS.md`.
+- **debt:** Upgrade instructions in the README.
+### Changed
+- **feature:** Faster id lookups, small-wing searches and single writes on large palaces. Existing palaces are indexed on the next write.
+- **feature:** Faster facet counts and recent-drawer reads.
+- **feature:** Large palaces compact less often during small writes.
+### Deprecated
+### Removed
+### Fixed
+### Security
+
+---
 ## [0.3.0] - 2026-12-30
 
 ### Added
@@ -67,7 +83,8 @@ Date format: `YYYY-MM-DD`
 - **risk:** Every GitHub Action is pinned by commit SHA.
 - **risk:** `make vuln` accepts chromadb advisories PYSEC-2026-311 and PYSEC-2026-3813 through PYSEC-2026-3815, and orjson advisories PYSEC-2026-4403 through PYSEC-2026-4406. None has a fixed release, both packages are required only through mempalace, and every advisory is in chromadb's server or its HTTP client, which a palace never runs.
 
-[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/sixafter/mempalace-lancedb/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/sixafter/mempalace-lancedb/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/sixafter/mempalace-lancedb/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sixafter/mempalace-lancedb/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sixafter/mempalace-lancedb/compare/443733889febc3da99ed16221a7cd2e57875546d...v0.1.0

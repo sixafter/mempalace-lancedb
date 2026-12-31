@@ -8,7 +8,9 @@
 
 A [LanceDB](https://lancedb.com) storage backend for [MemPalace](https://github.com/MemPalace/mempalace). MemPalace finds it through the `mempalace.backends` entry point as `lance`.
 
-Vector search is exact cosine distance with no approximate index. Keyword search uses LanceDB's full-text index. Filters return the same rows as MemPalace's built-in backends.
+Vector search is exact cosine distance by default, with an [approximate mode](#approximate-search) for large palaces. Keyword search uses LanceDB's full-text index. Filters return the same rows as MemPalace's built-in backends.
+
+[Benchmarks](https://github.com/sixafter/mempalace-lancedb/blob/main/BENCHMARKS.md) compare it with MemPalace's default Chroma backend at up to 1,000,000 drawers.
 
 ## Verify with Cosign
 
@@ -17,10 +19,10 @@ Vector search is exact cosine distance with no approximate index. Keyword search
 To verify the integrity of the release, follow these steps:
 
 ```sh
-# Fetch the latest release tag from GitHub API (e.g., "v0.2.0")
+# Fetch the latest release tag from GitHub API (e.g., "v0.4.0")
 TAG=$(curl -s https://api.github.com/repos/sixafter/mempalace-lancedb/releases/latest | jq -r .tag_name)
 
-# Remove leading "v" for filenames (e.g., "v0.2.0" -> "0.2.0")
+# Remove leading "v" for filenames (e.g., "v0.4.0" -> "0.4.0")
 VERSION=${TAG#v}
 
 # ---------------------------------------------------------------------
@@ -71,6 +73,16 @@ pipx inject mempalace mempalace-lancedb                      # MemPalace install
 pip install mempalace-lancedb                                # MemPalace installed with pip
 ```
 
+To upgrade MemPalace and the backend together:
+
+```sh
+uv tool upgrade mempalace                          # installed with uv
+pipx upgrade --include-injected mempalace          # installed with pipx
+pip install --upgrade mempalace mempalace-lancedb  # installed with pip
+```
+
+Restart any running MemPalace MCP server afterward. The first write to an existing palace after upgrading from 0.3.0 or earlier builds its new indexes, which took under a second for 1,000,000 drawers.
+
 From a checkout, `make plugin` installs it into the uv tool environment in editable mode.
 
 ## Use
@@ -80,6 +92,19 @@ mempalace init --backend lance --yes ~/.config/mempalace/palace
 ```
 
 The palace directory holds `mempalace_lancedb.json` (manifest), `mempalace_lancedb.lock` (writer lock) and `lancedb/` (one table per collection).
+
+### Approximate search
+
+An exact search reads every vector in its scope, so its time grows with the palace. To let broad searches of a large palace use an approximate index instead, set this in the environment of every process that uses the palace, including the MCP server:
+
+```sh
+export MEMPALACE_LANCE_SEARCH=approximate
+```
+
+- The index is built on the next write once a collection holds 100,000 records. It takes more disk space, and it slows writes slightly.
+- Searches whose filter keeps less than half of the collection stay exact, as do searches with a filter that LanceDB cannot evaluate itself.
+- Approximate results can miss a near match. This includes MemPalace's duplicate check, which uses the same search.
+- Unset the variable to return to exact search. The index stays on disk, but it is not used.
 
 ## Develop
 
