@@ -11,6 +11,7 @@ tests compare every result with MemPalace's own evaluator.
 """
 
 import tempfile
+from unittest.mock import patch
 
 import pytest
 from hypothesis import given
@@ -18,7 +19,7 @@ from hypothesis import strategies as st
 from mempalace.backends import PalaceRef
 from mempalace.backends._filters import matches_where
 
-from mempalace_lancedb import LanceBackend
+from mempalace_lancedb import LanceBackend, LanceCollection
 from mempalace_lancedb._sql import quote, translate
 
 
@@ -51,6 +52,13 @@ def test_translate_compares_stored_form():
     # A filter operand that needs escaping is compared in its stored form.
     sql, _ = translate({"wing": "nul\x00"})
     assert sql is not None and "nul\x00" not in sql
+
+
+def test_translate_can_hide_columns_from_scalar_indexes():
+    where = {"$and": [{"wing": "a"}, {"$or": [{"room": "x"}, {"room": {"$in": ["y"]}}]}]}
+    sql, exact = translate(where, indexed=False)
+    assert exact
+    assert sql is not None and sql.count("|| '')") == 3
 
 
 def test_quote_doubles_embedded_quotes():
@@ -109,7 +117,12 @@ def test_get_matches_the_python_evaluator(rows, where):
                 doc_id for doc_id, meta in zip(ids, rows, strict=True) if matches_where(meta, where)
             }
             assert set(col.get(where=where).ids) == expected
-            hits = col.query(query_embeddings=[[1.0, 0.0]], n_results=len(rows), where=where)
-            assert set(hits.ids[0]) == expected
+            # The query is answered with and without the scalar indexes.
+            for scan in (False, True):
+                with patch.object(LanceCollection, "_scan_scope", return_value=scan):
+                    hits = col.query(
+                        query_embeddings=[[1.0, 0.0]], n_results=len(rows), where=where
+                    )
+                assert set(hits.ids[0]) == expected
         finally:
             backend.close()

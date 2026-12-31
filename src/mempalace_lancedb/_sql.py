@@ -49,23 +49,26 @@ def _membership(column: str, values: list[str]) -> str:
     return f"{column} IN (" + ", ".join(quote(v) for v in values) + ")"
 
 
-def _field_clause(key: str, expected: Any) -> tuple[str | None, bool]:
+def _field_clause(key: str, expected: Any, *, indexed: bool) -> tuple[str | None, bool]:
     """The predicate for one metadata key, and whether it is exact."""
     if key not in PROMOTED_FIELDS:
         return None, False
+    # ``key || ''`` has the value of ``key``, and is NULL when it is NULL, but
+    # a scalar index on the column cannot answer it.
+    column = key if indexed else f"({key} || '')"
     ops = expected if isinstance(expected, dict) else {"$eq": expected}
     parts: list[str] = []
     exact = True
     for op, operand in ops.items():
         stored = encode_filter(operand)
         if op == "$eq" and isinstance(stored, str):
-            parts.append(f"{key} = {quote(stored)}")
+            parts.append(f"{column} = {quote(stored)}")
         elif (
             op == "$in"
             and isinstance(stored, (list, tuple))
             and all(isinstance(value, str) for value in stored)
         ):
-            parts.append(_membership(key, list(stored)))
+            parts.append(_membership(column, list(stored)))
         else:
             exact = False
     if not parts:
@@ -73,7 +76,7 @@ def _field_clause(key: str, expected: Any) -> tuple[str | None, bool]:
     return " AND ".join(parts), exact
 
 
-def _or_clause(clauses: list[Any]) -> tuple[str | None, bool]:
+def _or_clause(clauses: list[Any], *, indexed: bool) -> tuple[str | None, bool]:
     """The predicate for a ``$or``, pushed only when every branch is exact.
 
     An inexact branch would make the pushed predicate a subset and drop
@@ -81,7 +84,7 @@ def _or_clause(clauses: list[Any]) -> tuple[str | None, bool]:
     """
     parts: list[str] = []
     for clause in clauses:
-        sql, exact = translate(clause)
+        sql, exact = translate(clause, indexed=indexed)
         if not exact:
             return None, False
         if sql is None:
@@ -93,11 +96,13 @@ def _or_clause(clauses: list[Any]) -> tuple[str | None, bool]:
     return " OR ".join(parts), True
 
 
-def translate(where: Any) -> tuple[str | None, bool]:
+def translate(where: Any, *, indexed: bool = True) -> tuple[str | None, bool]:
     """Translate ``where`` into a Lance predicate.
 
     Args:
         where: A MemPalace metadata filter.
+        indexed: Whether Lance may answer the predicate from a scalar index. The
+            rows it selects are the same either way.
 
     Returns:
         ``(predicate, exact)``. ``predicate`` is ``None`` when nothing
@@ -114,25 +119,25 @@ def translate(where: Any) -> tuple[str | None, bool]:
     exact = True
     for key, expected in where.items():
         if key == "$and":
-            sql, child_exact = _and_clause(list(expected or []))
+            sql, child_exact = _and_clause(list(expected or []), indexed=indexed)
         elif key == "$or":
-            sql, child_exact = _or_clause(list(expected or []))
+            sql, child_exact = _or_clause(list(expected or []), indexed=indexed)
         elif key.startswith("$"):
             sql, child_exact = None, False
         else:
-            sql, child_exact = _field_clause(key, expected)
+            sql, child_exact = _field_clause(key, expected, indexed=indexed)
         if sql is not None:
             parts.append(f"({sql})")
         exact = exact and child_exact
     return (" AND ".join(parts) if parts else None), exact
 
 
-def _and_clause(clauses: list[Any]) -> tuple[str | None, bool]:
+def _and_clause(clauses: list[Any], *, indexed: bool) -> tuple[str | None, bool]:
     """The predicate for a ``$and``; inexact when any child is."""
     parts: list[str] = []
     exact = True
     for clause in clauses:
-        sql, child_exact = translate(clause)
+        sql, child_exact = translate(clause, indexed=indexed)
         if sql is not None:
             parts.append(f"({sql})")
         exact = exact and child_exact
